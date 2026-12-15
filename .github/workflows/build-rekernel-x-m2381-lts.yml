@@ -25,6 +25,14 @@ on:
         description: "Module version string"
         required: false
         default: "1.6-m2381-lts"
+      publish_release:
+        description: "Create/update a public GitHub Release for direct download without GitHub login"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
 
 env:
   CLANG_TAG: clang-r639965
@@ -272,3 +280,50 @@ jobs:
             out-ko/*.ko
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release != false }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          REL="${{ steps.prep.outputs.release }}"
+          VER="${{ inputs.module_version || '1.6-m2381-lts' }}"
+          KREF="${{ inputs.kernel_ref || '5fc89cde4da65a32f479ecdc6c9cf37c417a513f' }}"
+          TAG="v${VER}-${REL}"
+          NOTES_FILE="$PWD/release-notes.md"
+          cat > "$NOTES_FILE" <<EOF
+          ## ReKernel-X for Meizu 20 (M2381) ACK 6.18 LTS (`${REL}`)
+
+          - **匹配内核**：`meizu20-m2381/android_kernel_meizu_m2381-ack-6.18-lts` @ `${KREF}`（对应 AK3：`meizu20-ak3-lts-${REL}-full.zip`）
+          - **构建工具链**：`${CLANG_TAG}` + Rust `${RUSTUP_TOOLCHAIN}`，与 LTS 内核 `.config` / ABI 完全一致
+          - **上游项目（GPL-2.0）**：[myflavor/ReKernel-X](https://github.com/myflavor/ReKernel-X)
+
+          ### 文件说明
+          - `ReKernel-X-${REL}-full.zip`：**完整版（首选）**，含全部 Binder / Signal / Netfilter 及异步缓存清理 kprobe
+          - `ReKernel-X-${REL}-safe-nokp.zip`：**安全备用版**（关闭 `binder_proc_transaction` kprobe，保留全部 Binder / Signal / Netfilter 核心功能）
+          - `rekernel_x-${REL}-full.ko` / `rekernel_x-${REL}-safe-nokp.ko`：裸内核模块（供手动 `insmod` 测试）
+
+          ### 注意事项
+          - 仅匹配内核版本 `${REL}`（终端 `uname -r` 核对），请勿混刷到 Google GKI 版或其他版本内核。
+          - 已移除 `updateJson` 防止 Root 管理器误更新覆盖回不兼容的官方预编译包。
+          - 加载日志位置：`/data/adb/modules/rekernel_x/load.log`。
+          EOF
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "${{ github.repository }}" \
+              --title "ReKernel-X ${VER} (${REL})" --notes-file "$NOTES_FILE"
+            gh release upload "$TAG" --repo "${{ github.repository }}" --clobber \
+              "out-zip/ReKernel-X-${REL}-full.zip" \
+              "out-zip/ReKernel-X-${REL}-safe-nokp.zip" \
+              "out-ko/rekernel_x-${REL}-full.ko" \
+              "out-ko/rekernel_x-${REL}-safe-nokp.ko"
+          else
+            gh release create "$TAG" --repo "${{ github.repository }}" \
+              --target "${{ github.sha }}" \
+              --title "ReKernel-X ${VER} (${REL})" \
+              --notes-file "$NOTES_FILE" \
+              "out-zip/ReKernel-X-${REL}-full.zip" \
+              "out-zip/ReKernel-X-${REL}-safe-nokp.zip" \
+              "out-ko/rekernel_x-${REL}-full.ko" \
+              "out-ko/rekernel_x-${REL}-safe-nokp.ko"
+          fi
